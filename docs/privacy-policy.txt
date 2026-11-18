@@ -1,0 +1,32 @@
+MonoSwitch Privacy Policy / 隐私政策
+Effective date: 2026-11-18
+
+MonoSwitch is an open-source browser extension and native companion for switching a shared monitor between computers, with optional keyboard and mouse sharing.
+
+DATA USED
+The extension stores preferences, computer names, display/input selections, paired-computer addresses, pairing information and installer progress in local browser storage. The native companion stores local pairing credentials, certificates and device configuration. Display detection reads monitor information such as model, identifier and supported inputs. Paired computers exchange device names, connection status and switch commands through an authenticated encrypted local-network connection.
+
+When you enable optional keyboard/mouse sharing, the separately installed Deskflow component captures keyboard and mouse events on the sending computer and sends them to the paired computer to provide remote input. Such input can include sensitive text you type. MonoSwitch does not use input events for advertising, analytics or browsing-history monitoring, and configures Deskflow with clipboard sharing disabled. Stop sharing in MonoSwitch to end input forwarding. Operating-system permission controls also apply.
+
+RECIPIENTS AND STORAGE
+MonoSwitch has no developer-operated cloud relay, advertising or analytics service. The developer does not receive the above operational data. Data is processed on your computers and shared with the peer you pair, only for the requested features. Local configuration persists until removed. Local troubleshooting output may contain device or connection information; review it before voluntarily sharing it in a support report. Do not post pairing codes, tokens, private keys or sensitive input publicly.
+
+PERMISSIONS
+nativeMessaging: communicate with the locally installed MonoSwitch companion to detect and switch monitors and manage pairing/input sharing.
+storage: save local configuration and setup progress.
+downloads: download the bundled companion installer and track that installer's progress.
+downloads.open: open that installer when you click the installation button. MonoSwitch does not upload your download history.
+The extension does not request access to website contents or browsing history.
+
+THIRD PARTIES
+Chrome Web Store distribution and updates are handled by Google. Operating-system package managers may contact their repositories to install required system tools. Optional links to GitHub, Deskflow or BetterDisplay are subject to their own policies. MonoSwitch does not sell user data, use it for advertising or credit decisions, or transfer it for unrelated purposes.
+
+YOUR CONTROLS
+You can change local settings, stop keyboard/mouse sharing and remove pairing configuration. Removing the extension removes its browser storage; uninstall the native companion separately and remove its saved configuration if you want to remove locally retained pairing credentials. Contact the maintainer through https://github.com/jingpengju391/monoswitch/issues for privacy questions without posting sensitive information. Changes to this policy will be published in this repository.
+
+中文摘要
+MonoSwitch 在本机保存偏好、电脑名称、显示器接口、配对地址及安装进度；本地组件保存配对凭据、证书和设备配置。已配对的电脑通过经过身份验证的加密局域网连接交换名称、状态和切换命令。
+启用键鼠共享后，独立安装的 Deskflow 组件会将发送端的键盘鼠标事件发送至已配对电脑，其中可能包含输入的敏感文字。MonoSwitch 不将这些输入用于广告、分析或浏览记录监测，并关闭 Deskflow 的剪贴板共享。可随时停止共享，系统权限设置同样生效。
+开发者不接收上述运行数据，不提供云中转、广告或分析服务，不出售用户数据。配置保留在您的电脑上直至删除。排障信息可能包含设备和连接信息，提交反馈前请检查，不要公开配对码、令牌或私钥。
+扩展权限仅用于与本地组件通信、保存配置、下载并在用户点击后打开安装器；不申请网页内容或浏览历史访问权限。Google 商店、系统软件仓库以及用户访问的 GitHub、Deskflow、BetterDisplay 适用各自政策。
+移除扩展可清除浏览器内的扩展数据；本地组件及其保存的配置需另行卸载、删除。隐私问题请通过上述项目 Issues 联系维护者，勿公开敏感信息。

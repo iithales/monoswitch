@@ -1,0 +1,19 @@
+Chrome Web Store release
+
+Item ID: bkinhlpdlcmdgafokdljeidfgmcldmpg
+Store version: scripts/webstore.json (initial submission 0.1.1)
+Development ID and manifest remain unchanged.
+
+Build all supported targets with --webstore before packaging:
+  npm run build -- --target x86_64-unknown-linux-musl --zig --webstore
+  npm run build -- --target x86_64-pc-windows-gnu --webstore
+  npm run build -- --target aarch64-apple-darwin --zig --webstore
+  npm run build -- --target x86_64-apple-darwin --zig --webstore
+  npm run package -- --webstore
+
+Upload releases/monoswitch-webstore-v<version>.zip. The store archive omits the manifest key and includes only installers listed in its catalog. Every installer embeds the store ID; do not upload the development package to the store. Increase the store version for subsequent uploads.
+
+The public store key is recorded only for ID verification. It is not a secret signing key. Installing the store version alongside a development version uses separate browser storage; setup/pairing must be completed for the store version.
+
+Submission validation, 2026-11-18:
+112 extension tests and 20 script tests passed. Four platform installers rebuilt; archive manifest, catalog version, SHA-256 hashes and embedded store IDs verified. Windows/macOS builds are cross-compilation, not new physical-device validation. Screenshots are the application's explicitly labeled demonstration view at 1280x800. Privacy policy: ../privacy-policy.txt.

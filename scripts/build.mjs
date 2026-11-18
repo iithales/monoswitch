@@ -1,13 +1,14 @@
-import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises'
+import { copyFile, cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import { parseArgs } from 'node:util'
+import { tmpdir } from 'node:os'
 import { extensionId } from './host-config.mjs'
 import { archiveDirectory, hash, makeInstaller, targetPlatform, verifyBinary, writeCatalog } from './artifacts.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const { values } = parseArgs({ options: { target: { type: 'string' }, zig: { type: 'boolean', default: false }, 'bundle-only': { type: 'boolean', default: false } } })
+const { values } = parseArgs({ options: { target: { type: 'string' }, zig: { type: 'boolean', default: false }, 'bundle-only': { type: 'boolean', default: false }, webstore: { type: 'boolean', default: false } } })
 
 function run(command, args, env = process.env) {
   const result = spawnSync(command, args, { cwd: root, env, stdio: 'inherit', shell: false })
@@ -17,6 +18,12 @@ function run(command, args, env = process.env) {
 
 async function main() {
   const manifest = JSON.parse(await readFile(join(root, 'extension', 'public', 'manifest.json'), 'utf8'))
+  if (values.webstore) {
+    const store = JSON.parse(await readFile(join(root, 'scripts', 'webstore.json'), 'utf8'))
+    if (extensionId(store.key) !== store.id) throw new Error('商店公钥与 ID 不匹配')
+    manifest.key = store.key
+    manifest.version = store.version
+  }
   const id = extensionId(manifest.key)
   if (!values['bundle-only']) {
     const platform = values.target ? targetPlatform(values.target) : { os: { win32: 'windows', darwin: 'macos', linux: 'linux' }[process.platform], arch: { x64: 'x86_64', arm64: 'aarch64' }[process.arch] }
@@ -37,10 +44,24 @@ async function main() {
   run(process.execPath, [process.env.npm_execpath, '--prefix', 'extension', 'run', 'build'])
   await mkdir(join(root, 'releases'), { recursive: true })
   for (const item of installers) await copyFile(join(root, 'extension', 'public', item.file), join(root, 'releases', item.file.split('/').at(-1)))
-  const archive = join(root, 'releases', `monoswitch-extension-v${manifest.version}.zip`)
-  await archiveDirectory(join(root, 'extension', 'dist'), archive)
+  const archive = join(root, 'releases', `monoswitch-${values.webstore ? 'webstore' : 'extension'}-v${manifest.version}.zip`)
+  if (values.webstore) {
+    const staging = await mkdtemp(join(tmpdir(), 'monoswitch-webstore-'))
+    try {
+      await cp(join(root, 'extension', 'dist'), staging, { recursive: true })
+      const { key, ...uploadManifest } = manifest
+      await writeFile(join(staging, 'manifest.json'), JSON.stringify(uploadManifest, null, 2) + '\n')
+      const included = new Set(['catalog.json', ...installers.map(item => item.file.split('/').at(-1))])
+      for (const name of await readdir(join(staging, 'installers'))) {
+        if (!included.has(name)) await rm(join(staging, 'installers', name), { recursive: true, force: true })
+      }
+      await archiveDirectory(staging, archive)
+    } finally { await rm(staging, { recursive: true, force: true }) }
+  } else {
+    await archiveDirectory(join(root, 'extension', 'dist'), archive)
+  }
   const sums = installers.map(item => `${item.sha256}  ${item.file.split('/').at(-1)}`)
-  sums.push(`${hash(await readFile(archive))}  monoswitch-extension-v${manifest.version}.zip`)
+  sums.push(`${hash(await readFile(archive))}  monoswitch-${values.webstore ? 'webstore' : 'extension'}-v${manifest.version}.zip`)
   await writeFile(join(root, 'releases', 'SHA256SUMS'), `${sums.join('\n')}\n`)
   console.log(`\n扩展 ID：${id}\n发行扩展：${archive}\n已内置 ${installers.length} 个平台安装器。用户无需安装 Node.js 或 Rust。`)
 }
