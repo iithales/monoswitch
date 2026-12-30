@@ -5,10 +5,10 @@ import { spawnSync } from 'node:child_process'
 import { parseArgs } from 'node:util'
 import { tmpdir } from 'node:os'
 import { extensionId } from './host-config.mjs'
-import { archiveDirectory, hash, makeInstaller, targetPlatform, verifyBinary, writeCatalog } from './artifacts.mjs'
+import { archiveDirectory, hash, makeInstaller, refreshInstallerMeta, targetPlatform, verifyBinary, writeCatalog } from './artifacts.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const { values } = parseArgs({ options: { target: { type: 'string' }, zig: { type: 'boolean', default: false }, 'bundle-only': { type: 'boolean', default: false }, webstore: { type: 'boolean', default: false } } })
+const { values } = parseArgs({ options: { target: { type: 'string' }, zig: { type: 'boolean', default: false }, 'bundle-only': { type: 'boolean', default: false }, 'refresh-meta': { type: 'boolean', default: false }, webstore: { type: 'boolean', default: false } } })
 
 function run(command, args, env = process.env) {
   const result = spawnSync(command, args, { cwd: root, env, stdio: 'inherit', shell: false })
@@ -17,6 +17,12 @@ function run(command, args, env = process.env) {
 }
 
 async function main() {
+  if (values['refresh-meta']) {
+    const filter = values.target ? targetPlatform(values.target) : undefined
+    const refreshed = await refreshInstallerMeta(root, filter)
+    console.log(`已刷新 ${refreshed.length} 份安装包元数据。`)
+    return
+  }
   const manifest = JSON.parse(await readFile(join(root, 'extension', 'public', 'manifest.json'), 'utf8'))
   if (values.webstore) {
     const store = JSON.parse(await readFile(join(root, 'scripts', 'webstore.json'), 'utf8'))

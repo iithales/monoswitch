@@ -74,14 +74,19 @@ jobs:
         run: |
           $certPath = Join-Path $env:RUNNER_TEMP "monoswitch-codesign.pfx"
           [IO.File]::WriteAllBytes($certPath, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX_BASE64))
-          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter signtool.exe |
-            Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
-          if (-not $signtool) { throw "signtool.exe not found" }
-          Get-ChildItem extension/public/installers -Filter "*.exe" | ForEach-Object {
-            & $signtool sign /f $certPath /p $env:WINDOWS_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $_.FullName
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          try {
+            $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter signtool.exe |
+              Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+            if (-not $signtool) { throw "signtool.exe not found" }
+            Get-ChildItem extension/public/installers -Filter "*.exe" | ForEach-Object {
+              & $signtool sign /f $certPath /p $env:WINDOWS_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $_.FullName
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+          } finally {
+            Remove-Item $certPath -Force -ErrorAction SilentlyContinue
           }
-          Remove-Item $certPath -Force
+          node scripts/build.mjs --refresh-meta --target "${{ matrix.target }}"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Sign and notarize macOS installer (when Developer ID secrets are configured)
         if: runner.os == 'macOS' && env.APPLE_DEVELOPER_ID_APP != ''
         env:
@@ -90,17 +95,37 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
         run: |
+          set -euo pipefail
           shopt -s nullglob
           for archive in extension/public/installers/*.zip; do
             tmpdir="$(mktemp -d)"
+            trap 'rm -rf "$tmpdir"' EXIT
             ditto -x -k "$archive" "$tmpdir"
-            find "$tmpdir" -type f -perm +111 -exec codesign --force --options runtime --timestamp --sign "$APPLE_DEVELOPER_ID_APP" {} +
-            ditto -c -k --keepParent "$tmpdir" "$archive"
-            rm -rf "$tmpdir"
+            app="$tmpdir/Install MonoSwitch.app"
+            if [ ! -d "$app" ]; then
+              echo "Expected app bundle not found in $archive" >&2
+              exit 1
+            fi
+            find "$app/Contents/MacOS" -type f -perm +111 -exec codesign --force --options runtime --timestamp --sign "$APPLE_DEVELOPER_ID_APP" {} +
+            codesign --force --options runtime --timestamp --sign "$APPLE_DEVELOPER_ID_APP" "$app"
+            codesign --verify --deep --strict --verbose=2 "$app"
+            rm -f "$archive"
+            ditto -c -k --keepParent "$app" "$archive"
             if [ -n "$APPLE_ID" ] && [ -n "$APPLE_TEAM_ID" ] && [ -n "$APPLE_APP_PASSWORD" ]; then
               xcrun notarytool submit "$archive" --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD" --wait
+              xcrun stapler staple "$app"
+              xcrun stapler validate "$app"
+              rm -f "$archive"
+              ditto -c -k --keepParent "$app" "$archive"
             fi
+            if ! unzip -Z1 "$archive" | grep -q '^Install MonoSwitch\.app/Contents/Info\.plist$'; then
+              echo "Unexpected archive layout in $archive" >&2
+              exit 1
+            fi
+            rm -rf "$tmpdir"
+            trap - EXIT
           done
+          node scripts/build.mjs --refresh-meta --target "${{ matrix.target }}"
       - name: Verify browser and isolated installation
         if: runner.os == 'Linux'
         run: |
