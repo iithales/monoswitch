@@ -2,11 +2,63 @@
 use super::{AppError, failure};
 
 #[cfg(target_os = "linux")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum LinuxSession {
+    X11,
+    Wayland,
+    Other,
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn detect_linux_session(
+    xdg_session_type: Option<&str>,
+    wayland_display: Option<&str>,
+    display: Option<&str>,
+) -> LinuxSession {
+    match xdg_session_type
+        .map(|v| v.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("wayland") => LinuxSession::Wayland,
+        Some("x11") => LinuxSession::X11,
+        _ if wayland_display.is_some_and(|v| !v.trim().is_empty()) => LinuxSession::Wayland,
+        _ if display.is_some_and(|v| !v.trim().is_empty()) => LinuxSession::X11,
+        _ => LinuxSession::Other,
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn wayland_unavailable_message(portal_hint: bool, ydotool_hint: bool) -> String {
+    if portal_hint {
+        "已检测到 Wayland 会话与桌面门户，但当前环境尚未完成 InputCapture/RemoteDesktop 授权；请确认门户权限或改用 X11 会话。".to_string()
+    } else if ydotool_hint {
+        "已检测到 Wayland 会话与 ydotool，但发送端尚未接入授权后的快捷键注入通道；请使用 X11 会话或配置 ydotool 守护进程。".to_string()
+    } else {
+        "当前 Wayland 发送端不支持直接按钮联动（缺少 XDG Portal / InputCapture 支持）；请切换到 X11 会话，或安装并配置桌面门户后重试。".to_string()
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn wayland_command_available(name: &str) -> bool {
+    std::env::var_os("PATH")
+        .is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(name).is_file()))
+}
+
+#[cfg(target_os = "linux")]
 pub fn switch(receiver: bool) -> Result<(), AppError> {
-    if std::env::var("XDG_SESSION_TYPE").is_ok_and(|v| v == "wayland") {
-        return Err(failure(
-            "当前 Wayland 发送端不支持按钮联动，请使用 X11 会话。",
-        ));
+    let session = detect_linux_session(
+        std::env::var("XDG_SESSION_TYPE").ok().as_deref(),
+        std::env::var("WAYLAND_DISPLAY").ok().as_deref(),
+        std::env::var("DISPLAY").ok().as_deref(),
+    );
+    if session == LinuxSession::Wayland {
+        let has_portal = std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some()
+            && std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|v| !v.trim().is_empty());
+        let has_ydotool = wayland_command_available("ydotool");
+        return Err(failure(wayland_unavailable_message(
+            has_portal,
+            has_ydotool,
+        )));
     }
     switch_x11(None, receiver)
 }
@@ -149,4 +201,37 @@ pub fn switch(receiver: bool) -> Result<(), AppError> {
         }
     }
     Ok(())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_linux_session_from_env_fields() {
+        assert_eq!(
+            detect_linux_session(Some("wayland"), Some("wayland-0"), Some(":0")),
+            LinuxSession::Wayland
+        );
+        assert_eq!(
+            detect_linux_session(Some("x11"), None, Some(":0")),
+            LinuxSession::X11
+        );
+        assert_eq!(
+            detect_linux_session(None, Some("wayland-1"), None),
+            LinuxSession::Wayland
+        );
+        assert_eq!(
+            detect_linux_session(None, None, Some(":0")),
+            LinuxSession::X11
+        );
+        assert_eq!(detect_linux_session(None, None, None), LinuxSession::Other);
+    }
+
+    #[test]
+    fn reports_actionable_wayland_fallback_messages() {
+        assert!(wayland_unavailable_message(true, false).contains("InputCapture"));
+        assert!(wayland_unavailable_message(false, true).contains("ydotool"));
+        assert!(wayland_unavailable_message(false, false).contains("X11"));
+    }
 }
