@@ -176,25 +176,29 @@ fn read_input(program: &Path, display: &Detected) -> Result<u8, AppError> {
     })
 }
 
-fn inspect(program: &Path, display: Detected) -> Display {
+fn inspect(program: &Path, display: Detected, include_capabilities: bool) -> Display {
     let current = read_input(program, &display);
     let selector = display.selector();
-    let inputs = command::run(
-        program,
-        &["get", &selector, "-ddcCapabilitiesString"],
-        TIMEOUT,
-    )
-    .ok()
-    .map(|s| parse_capabilities(&s))
-    .unwrap_or_default();
-    let reported = !inputs.is_empty();
+    let inputs = if include_capabilities {
+        command::run(
+            program,
+            &["get", &selector, "-ddcCapabilitiesString"],
+            TIMEOUT,
+        )
+        .ok()
+        .map(|s| parse_capabilities(&s))
+        .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let reported = include_capabilities && !inputs.is_empty();
     let mut warnings: Vec<String> = Vec::new();
     if current.is_err() {
         warnings.push(
             "无法读取 VCP 0x60；内置屏幕、虚拟显示器或不支持 DDC 的连接不能切换输入。".into(),
         );
     }
-    if !reported {
+    if include_capabilities && !reported {
         warnings.push("未获取到显示器输入列表；显示的是常见编号，请按实际端口确认。".into());
     }
     let current_input = current.as_ref().ok().copied();
@@ -214,7 +218,10 @@ fn inspect(program: &Path, display: Detected) -> Display {
     }
 }
 
-pub fn status() -> Result<(Backend, Vec<Display>, Vec<String>), AppError> {
+pub fn status_with_options(
+    display_id: Option<&str>,
+    include_capabilities: bool,
+) -> Result<(Backend, Vec<Display>, Vec<String>), AppError> {
     let Some(program) = binary() else {
         return Ok((
             Backend {
@@ -248,13 +255,17 @@ pub fn status() -> Result<(Backend, Vec<Display>, Vec<String>), AppError> {
     if found.len() > 16 {
         warnings.push("仅扫描前 16 台显示器。".into());
     }
+    let targets: Vec<_> = found
+        .into_iter()
+        .take(16)
+        .filter(|display| display_id.is_none_or(|target| display.id() == target))
+        .collect();
     let displays = std::thread::scope(|scope| {
-        let tasks: Vec<_> = found
+        let tasks: Vec<_> = targets
             .into_iter()
-            .take(16)
             .map(|display| {
                 let program = &program;
-                scope.spawn(move || inspect(program, display))
+                scope.spawn(move || inspect(program, display, include_capabilities))
             })
             .collect();
         tasks
@@ -262,7 +273,7 @@ pub fn status() -> Result<(Backend, Vec<Display>, Vec<String>), AppError> {
             .map(|task| task.join().expect("display inspection thread"))
             .collect::<Vec<_>>()
     });
-    if displays.is_empty() {
+    if displays.is_empty() && display_id.is_none() {
         warnings.push("BetterDisplay 未报告可用的物理显示器。请检查显示器连接并刷新。".into());
     }
     Ok((
@@ -386,17 +397,32 @@ esac
                 name: "Test monitor".into(),
                 serial: Some("TEST001".into()),
             },
+            true,
         );
         assert!(display.can_switch);
         assert_eq!(display.current_input, Some(0x1b));
         assert_eq!(display.input_detection, "standard");
         assert!(display.inputs.iter().any(|input| input.value == 0x1b));
         assert!(display.warning.is_some());
+        let calls_before_fast = fs::read_to_string(root.0.join("calls")).unwrap();
         assert!(
-            fs::read_to_string(root.0.join("calls"))
-                .unwrap()
+            calls_before_fast
                 .lines()
                 .all(|call| call.starts_with("get "))
         );
+        let fast = inspect(
+            &program,
+            Detected {
+                uuid: "D3293027-2260-44D6-AEC9-3E44016C85AE".into(),
+                name: "Test monitor".into(),
+                serial: Some("TEST001".into()),
+            },
+            false,
+        );
+        assert!(fast.can_switch);
+        assert_eq!(fast.current_input, Some(0x1b));
+        let fast_calls =
+            &fs::read_to_string(root.0.join("calls")).unwrap()[calls_before_fast.len()..];
+        assert!(!fast_calls.contains("-ddcCapabilitiesString"));
     }
 }

@@ -40,7 +40,7 @@ export interface SwitchResult {
 }
 
 export type NativeRequest =
-  | { action: 'status' }
+  | { action: 'status'; displayId?: string; includeCapabilities?: boolean }
   | { action: 'sharingStatus' }
   | { action: 'sharingSetName'; name: string }
   | { action: 'sharingIdentity' }
