@@ -129,6 +129,8 @@ pub(super) fn credentials(
     Ok((vec![CertificateDer::from(secret.der.clone())], key))
 }
 pub(super) fn socket(stream: &TcpStream) -> Result<(), AppError> {
+    // Non-blocking listeners inherit non-blocking mode on accepted sockets on macOS/Windows.
+    stream.set_nonblocking(false).map_err(io_error)?;
     stream
         .set_read_timeout(Some(std::time::Duration::from_secs(4)))
         .map_err(io_error)?;
