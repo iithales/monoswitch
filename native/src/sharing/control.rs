@@ -6,7 +6,29 @@ use rustls::{
     pki_types::{CertificateDer, ServerName, UnixTime},
     server::danger::{ClientCertVerified, ClientCertVerifier},
 };
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::{
+    net::{SocketAddr, TcpListener, TcpStream},
+    sync::atomic::AtomicUsize,
+    time::Duration,
+};
+
+const MAX_CONCURRENT_CONNECTIONS: usize = 8;
+
+pub(super) struct ConnectionGuard(Arc<AtomicUsize>);
+impl Drop for ConnectionGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+pub(super) fn try_acquire_connection(active: &Arc<AtomicUsize>) -> Option<ConnectionGuard> {
+    active
+        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+            (count < MAX_CONCURRENT_CONNECTIONS).then_some(count + 1)
+        })
+        .ok()
+        .map(|_| ConnectionGuard(active.clone()))
+}
 
 #[derive(Debug)]
 pub(super) struct Pinned(pub(super) String);
@@ -123,47 +145,58 @@ pub(super) fn listen(
     let listener = TcpListener::bind(("0.0.0.0", config.port + 1))
         .map_err(|e| failure("无法开启联动控制端口，请检查端口占用。").details(e.to_string()))?;
     listener.set_nonblocking(true).map_err(io_error)?;
+    let active = Arc::new(AtomicUsize::new(0));
     Ok(thread::spawn(move || {
         while alive.load(Ordering::Acquire) {
             match listener.accept() {
                 Ok((stream, _)) => {
-                    let result = (|| -> Result<(), AppError> {
-                        socket(&stream)?;
-                        let connection =
-                            rustls::ServerConnection::new(tls.clone()).map_err(io_error)?;
-                        let mut stream = rustls::StreamOwned::new(connection, stream);
-                        let mut command = [0];
-                        stream.read_exact(&mut command).map_err(io_error)?;
-                        if !alive.load(Ordering::Acquire) || command[0] > 2 {
-                            return Err(failure("无效的联动请求。"));
-                        }
-                        if command[0] == 2 {
-                            let name = read_name(&mut stream)?;
-                            let own = {
-                                let mut state = state.lock().unwrap();
-                                if !state.running {
-                                    return Err(failure("键鼠共享未运行。"));
-                                }
-                                state.peer_name = name;
-                                state.own_name.clone()
+                    let Some(guard) = try_acquire_connection(&active) else {
+                        drop(stream);
+                        continue;
+                    };
+                    let tls = tls.clone();
+                    let alive = alive.clone();
+                    let state = state.clone();
+                    thread::spawn(move || {
+                        let _guard = guard;
+                        let result = (|| -> Result<(), AppError> {
+                            socket(&stream)?;
+                            let connection =
+                                rustls::ServerConnection::new(tls).map_err(io_error)?;
+                            let mut stream = rustls::StreamOwned::new(connection, stream);
+                            let mut command = [0];
+                            stream.read_exact(&mut command).map_err(io_error)?;
+                            if !alive.load(Ordering::Acquire) || command[0] > 2 {
+                                return Err(failure("无效的联动请求。"));
+                            }
+                            if command[0] == 2 {
+                                let name = read_name(&mut stream)?;
+                                let own = {
+                                    let mut state = state.lock().unwrap();
+                                    if !state.running {
+                                        return Err(failure("键鼠共享未运行。"));
+                                    }
+                                    state.peer_name = name;
+                                    state.own_name.clone()
+                                };
+                                return write_name(&mut stream, &own);
+                            }
+                            let result = focus(&state, command[0] == 1);
+                            let reply = match result {
+                                Ok(()) => "OK".to_owned(),
+                                Err(e) => e.message,
                             };
-                            return write_name(&mut stream, &own);
-                        }
-                        let result = focus(&state, command[0] == 1);
-                        let reply = match result {
-                            Ok(()) => "OK".to_owned(),
-                            Err(e) => e.message,
-                        };
-                        stream
-                            .write_all(format!("{reply}\n").as_bytes())
-                            .map_err(io_error)?;
-                        stream.flush().map_err(io_error)
-                    })();
-                    // Unauthenticated clients cannot change state or issue input events.
-                    let _ = result;
+                            stream
+                                .write_all(format!("{reply}\n").as_bytes())
+                                .map_err(io_error)?;
+                            stream.flush().map_err(io_error)
+                        })();
+                        // Unauthenticated clients cannot change state or issue input events.
+                        let _ = result;
+                    });
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    thread::sleep(std::time::Duration::from_millis(50))
+                    thread::sleep(Duration::from_millis(50))
                 }
                 Err(_) => break,
             }
@@ -282,25 +315,47 @@ pub(super) fn sync_names(
     config: Config,
     alive: Arc<AtomicBool>,
     state: Arc<Mutex<Status>>,
+    signal: Arc<(Mutex<u64>, Condvar)>,
 ) -> JoinHandle<()> {
+    const IDLE_REFRESH: Duration = Duration::from_secs(30);
+    const INITIAL_BACKOFF: Duration = Duration::from_secs(2);
+    const MAX_BACKOFF: Duration = Duration::from_secs(30);
     thread::spawn(move || {
+        let mut backoff = INITIAL_BACKOFF;
         while alive.load(Ordering::Acquire) {
+            let observed = *signal.0.lock().unwrap();
             let name = state.lock().unwrap().own_name.clone();
             // Wait for Chrome to supply the saved name, avoiding stale hostname updates.
-            if name.is_some() {
-                let result = exchange_name(&secret, &config, &name);
-                if let Ok(peer) = result
-                    && alive.load(Ordering::Acquire)
-                {
-                    state.lock().unwrap().peer_name = peer;
+            let wait = if name.is_some() {
+                match exchange_name(&secret, &config, &name) {
+                    Ok(peer) => {
+                        if alive.load(Ordering::Acquire) {
+                            state.lock().unwrap().peer_name = peer;
+                        }
+                        backoff = INITIAL_BACKOFF;
+                        IDLE_REFRESH
+                    }
+                    Err(_) => {
+                        let delay = backoff;
+                        backoff = (backoff * 2).min(MAX_BACKOFF);
+                        delay
+                    }
                 }
-            }
-            // Interruptible delay keeps stop/re-pair responsive.
-            for _ in 0..20 {
-                if !alive.load(Ordering::Acquire) {
-                    return;
+            } else {
+                IDLE_REFRESH
+            };
+            let mut generation = signal.0.lock().unwrap();
+            let deadline = std::time::Instant::now() + wait;
+            while alive.load(Ordering::Acquire) && *generation == observed {
+                let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now())
+                else {
+                    break;
+                };
+                let (next, timeout) = signal.1.wait_timeout(generation, remaining).unwrap();
+                generation = next;
+                if timeout.timed_out() {
+                    break;
                 }
-                thread::sleep(std::time::Duration::from_millis(100));
             }
         }
     })
@@ -393,7 +448,14 @@ mod tests {
             own_name: Some("自动同步副机".into()),
             ..Status::default()
         }));
-        let sync = sync_names(client, client_config, alive.clone(), client_state.clone());
+        let signal = Arc::new((Mutex::new(0u64), Condvar::new()));
+        let sync = sync_names(
+            client.clone(),
+            client_config.clone(),
+            alive.clone(),
+            client_state.clone(),
+            signal.clone(),
+        );
         let deadline = Instant::now() + Duration::from_secs(3);
         while Instant::now() < deadline && client_state.lock().unwrap().peer_name.is_none() {
             thread::sleep(Duration::from_millis(20));
@@ -406,8 +468,30 @@ mod tests {
             state.lock().unwrap().peer_name.as_deref(),
             Some("自动同步副机")
         );
+        // Updating the name and signaling wakes sync_names immediately instead of waiting 30s.
+        client_state.lock().unwrap().own_name = Some("即时同步副机".into());
+        notify_signal(&signal);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline
+            && state.lock().unwrap().peer_name.as_deref() != Some("即时同步副机")
+        {
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(
+            state.lock().unwrap().peer_name.as_deref(),
+            Some("即时同步副机")
+        );
+        // A stalled TCP client must not block legitimate mTLS requests.
+        let _stalled = TcpStream::connect(("127.0.0.1", port + 1)).unwrap();
+        let start = Instant::now();
+        let quick = exchange_name(&client, &client_config, &Some("并发副机".into())).unwrap();
+        assert_eq!(quick.as_deref(), Some("新的主机"));
+        assert!(start.elapsed() < Duration::from_secs(2));
         alive.store(false, Ordering::Release);
+        notify_signal(&signal);
+        let stop_start = Instant::now();
         sync.join().unwrap();
+        assert!(stop_start.elapsed() < Duration::from_secs(1));
         worker.join().unwrap();
     }
 }
