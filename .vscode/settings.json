@@ -1,0 +1,7 @@
+{
+  "rust-analyzer.linkedProjects": [
+    "native/Cargo.toml",
+    "setup/Cargo.toml"
+  ],
+  "typescript.tsdk": "extension/node_modules/typescript/lib"
+}

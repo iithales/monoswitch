@@ -32,7 +32,7 @@ async function mockInstallerDownloads(page, { os = 'linux', arch = 'x86-64', ope
       addListener(listener) { listeners.add(listener) },
       removeListener(listener) { listeners.delete(listener) },
     })
-    Object.assign(window.chrome, {
+    window.chrome = Object.assign(window.chrome || {}, {
       runtime: {
         id: 'test-extension',
         getPlatformInfo: async () => ({ os, arch }),
@@ -114,7 +114,7 @@ test('browser preview honestly shows missing component', async ({ page }) => {
 test('installed backend still shows its actionable setup hint when detection fails', async ({ page }) => {
   const hint = '请启动 BetterDisplay，并开启 CLI / Notification 集成。'
   await page.addInitScript(({ hint }) => {
-    Object.assign(window.chrome, {
+    window.chrome = Object.assign(window.chrome || {}, {
       runtime: {
         id: 'test-extension',
         getPlatformInfo: async () => ({ os: 'mac', arch: 'arm64' }),
@@ -493,7 +493,7 @@ test('keyboard sharing pairs once with a code and explains when switching is rea
     const sharing = { installed: true, running: false, connected: false, active: false, identity: null }
     const calls = []
     window.__sharingCalls = calls
-    Object.assign(window.chrome, {
+    window.chrome = Object.assign(window.chrome || {}, {
       runtime: { id: 'test-extension', getPlatformInfo: async () => ({ os: 'linux', arch: 'x86-64' }), getURL: path => new URL(path, location.href).href,
         sendMessage: async message => {
           const request = message.request

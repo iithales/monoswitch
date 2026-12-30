@@ -37,7 +37,6 @@ describe('settings synchronization across open pages', () => {
 
   it('keeps input 18 when an older input 16 acknowledgement arrives before a rename', async () => {
     const writes: { value: Settings; finish: () => void }[] = []
-    let page: ReturnType<typeof createSettingsSync>
     let stored = fixtures().settings
     const write = vi.fn((value: Settings) => new Promise<void>((resolve) => {
       writes.push({ value, finish: () => {
@@ -46,7 +45,7 @@ describe('settings synchronization across open pages', () => {
         resolve()
       } })
     }))
-    page = createSettingsSync(write, vi.fn())
+    const page = createSettingsSync(write, vi.fn())
     page.initialize(stored)
 
     page.settings.value.localInput = 16
@@ -106,10 +105,9 @@ describe('settings synchronization across open pages', () => {
       finish: () => void
       fail: (error: Error) => void
     }[] = []
-    let page: ReturnType<typeof createSettingsSync>
     let stored = fixtures().settings
     const onError = vi.fn()
-    page = createSettingsSync(
+    const page: ReturnType<typeof createSettingsSync> = createSettingsSync(
       value => new Promise<void>((resolve, reject) => {
         writes.push({
           value,

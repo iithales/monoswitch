@@ -2,7 +2,21 @@
 use super::*;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::Value;
-use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::{
+    net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream},
+    sync::atomic::AtomicUsize,
+};
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= std::hint::black_box(x ^ y);
+    }
+    diff == 0
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -163,35 +177,54 @@ fn host_with_secret(
     let flag = alive.clone();
     let received = result.clone();
     let started = std::time::Instant::now();
+    let offer = Arc::new(offer);
+    let active = Arc::new(AtomicUsize::new(0));
     let thread = thread::spawn(move || {
         while flag.load(Ordering::Acquire)
             && started.elapsed() < std::time::Duration::from_secs(300)
         {
             match listener.accept() {
                 Ok((stream, _)) => {
-                    let _ = (|| -> Result<(), AppError> {
-                        control::socket(&stream)?;
-                        let connection =
-                            rustls::ServerConnection::new(tls.clone()).map_err(io_error)?;
-                        let mut stream = rustls::StreamOwned::new(connection, stream);
-                        let join: Join = read(&mut stream)?;
-                        // The 256-bit invitation is single-use; a handshake alone grants no access.
-                        if join.token != offer.token
-                            || !flag.load(Ordering::Acquire)
-                            || join.profile.sharing == offer.profile.sharing
-                        {
-                            return Err(failure("配对码无效。"));
-                        }
-                        join.profile.validate()?;
-                        write(&mut stream, &offer.profile)?;
-                        *received.lock().unwrap() = Some(Paired {
-                            peer: join.profile,
-                            address: String::new(),
-                            port,
-                        });
-                        flag.store(false, Ordering::Release);
-                        Ok(())
-                    })();
+                    let Some(guard) = control::try_acquire_connection(&active) else {
+                        drop(stream);
+                        continue;
+                    };
+                    let tls = tls.clone();
+                    let flag = flag.clone();
+                    let received = received.clone();
+                    let offer = offer.clone();
+                    thread::spawn(move || {
+                        let _guard = guard;
+                        let _ = (|| -> Result<(), AppError> {
+                            control::socket(&stream)?;
+                            let connection =
+                                rustls::ServerConnection::new(tls).map_err(io_error)?;
+                            let mut stream = rustls::StreamOwned::new(connection, stream);
+                            let join: Join = read(&mut stream)?;
+                            // The 256-bit invitation is single-use; a handshake alone grants no access.
+                            if !constant_time_eq(join.token.as_bytes(), offer.token.as_bytes())
+                                || !flag.load(Ordering::Acquire)
+                                || join.profile.sharing == offer.profile.sharing
+                            {
+                                return Err(failure("配对码无效。"));
+                            }
+                            join.profile.validate()?;
+                            {
+                                let mut slot = received.lock().unwrap();
+                                if slot.is_some() || !flag.load(Ordering::Acquire) {
+                                    return Err(failure("配对码无效。"));
+                                }
+                                *slot = Some(Paired {
+                                    peer: join.profile,
+                                    address: String::new(),
+                                    port,
+                                });
+                                flag.store(false, Ordering::Release);
+                            }
+                            write(&mut stream, &offer.profile)?;
+                            Ok(())
+                        })();
+                    });
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                     thread::sleep(std::time::Duration::from_millis(50))
@@ -312,6 +345,15 @@ mod tests {
         );
         assert!(join_with_identity(&code, profile(), identity).is_err());
     }
+    #[test]
+    fn constant_time_eq_handles_equal_mismatch_and_lengths() {
+        assert!(constant_time_eq(b"", b""));
+        assert!(constant_time_eq(b"secret-token-123", b"secret-token-123"));
+        assert!(!constant_time_eq(b"secret-token-123", b"Secret-token-123"));
+        assert!(!constant_time_eq(b"secret-token-123", b"secret-token-124"));
+        assert!(!constant_time_eq(b"secret-token-123", b"secret-token-12"));
+    }
+
     #[test]
     fn one_way_pairing_delivers_both_identities_and_consumes_invitation() {
         let address = if_addrs::get_if_addrs()

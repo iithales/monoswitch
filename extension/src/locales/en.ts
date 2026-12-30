@@ -413,5 +413,7 @@ export const english: Record<string, string> = {
   "请安装官方 Deskflow 程序后重新检测。": "Install the official Deskflow app, then check again.",
   "当前发行版无法自动安装 Deskflow，请使用官方下载。": "Automatic Deskflow installation is unavailable for this distribution. Use the official download.",
   "无法安装键鼠组件：": "Could not install the input component: ",
+  "显示器标识无效。": "Invalid display identifier.",
+  "键鼠组件安装完成，已重新检测状态。": "Input component installed. Status rechecked.",
   "键鼠组件安装未完成，请检查授权或软件源。": "Input component installation is incomplete. Check system approval or package repositories. "
 }

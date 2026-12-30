@@ -3,7 +3,12 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Deserialize)]
 #[serde(tag = "action", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Request {
-    Status {},
+    Status {
+        #[serde(default, rename = "displayId")]
+        display_id: Option<String>,
+        #[serde(default, rename = "includeCapabilities")]
+        include_capabilities: Option<bool>,
+    },
     SharingStatus {},
     SharingSetName {
         name: String,

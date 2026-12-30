@@ -5,6 +5,8 @@ import { zipSync } from 'fflate'
 
 export const hash = data => createHash('sha256').update(data).digest('hex')
 
+const INSTALLER_FILE_RE = /^installers\/monoswitch-setup-v[\d.]+-(windows|linux|macos)-(x86_64|aarch64)\.(exe|run|zip)$/
+
 export function targetPlatform(target) {
   const os = target.includes('windows') ? 'windows' : target.includes('apple-darwin') ? 'macos' : target.includes('linux') ? 'linux' : null
   const arch = target.startsWith('x86_64-') ? 'x86_64' : target.startsWith('aarch64-') ? 'aarch64' : null
@@ -55,6 +57,25 @@ export async function makeInstaller({ root, binary, os, arch, version, extension
   return item
 }
 
+export async function refreshInstallerMeta(root, filter) {
+  const directory = join(root, 'extension', 'public', 'installers')
+  const names = filter
+    ? [`${filter.os}-${filter.arch}.meta.json`]
+    : (await readdir(directory)).filter(name => name.endsWith('.meta.json')).sort()
+  const refreshed = []
+  for (const name of names) {
+    const metaPath = join(directory, name)
+    const item = JSON.parse(await readFile(metaPath, 'utf8'))
+    if (!INSTALLER_FILE_RE.test(item.file)) throw new Error(`安装包路径不合法：${item.file}`)
+    const data = await readFile(join(directory, basename(item.file)))
+    const updated = { ...item, size: data.length, sha256: hash(data) }
+    await writeFile(metaPath, `${JSON.stringify(updated, null, 2)}\n`)
+    refreshed.push(updated)
+  }
+  if (filter && refreshed.length === 0) throw new Error(`未找到匹配的安装包元数据：${filter.os}/${filter.arch}`)
+  return refreshed
+}
+
 export async function writeCatalog(root, version, extensionId) {
   const directory = join(root, 'extension', 'public', 'installers')
   await mkdir(directory, { recursive: true })
@@ -63,7 +84,7 @@ export async function writeCatalog(root, version, extensionId) {
     if (!name.endsWith('.meta.json')) continue
     const item = JSON.parse(await readFile(join(directory, name), 'utf8'))
     if (item.version !== version || item.extensionId !== extensionId) continue
-    if (!/^installers\/monoswitch-setup-v[\d.]+-(windows|linux|macos)-(x86_64|aarch64)\.(exe|run|zip)$/.test(item.file)) throw new Error(`安装包路径不合法：${item.file}`)
+    if (!INSTALLER_FILE_RE.test(item.file)) throw new Error(`安装包路径不合法：${item.file}`)
     const contents = await readFile(join(directory, basename(item.file)))
     if (contents.length !== item.size || hash(contents) !== item.sha256) throw new Error(`安装包校验失败：${name}`)
     installers.push(item)

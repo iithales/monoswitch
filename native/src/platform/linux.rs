@@ -137,23 +137,27 @@ fn read_input(program: &Path, display: &Detected) -> Result<u8, AppError> {
     })
 }
 
-fn inspect(program: &Path, display: Detected) -> Display {
+fn inspect(program: &Path, display: Detected, include_capabilities: bool) -> Display {
     let current = read_input(program, &display);
     let bus = display.bus.to_string();
-    let inputs = command::run(
-        program,
-        &["--bus", &bus, "capabilities", "--terse"],
-        TIMEOUT,
-    )
-    .ok()
-    .map(|s| parse_capabilities(&s))
-    .unwrap_or_default();
-    let reported = !inputs.is_empty();
+    let inputs = if include_capabilities {
+        command::run(
+            program,
+            &["--bus", &bus, "capabilities", "--terse"],
+            TIMEOUT,
+        )
+        .ok()
+        .map(|s| parse_capabilities(&s))
+        .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let reported = include_capabilities && !inputs.is_empty();
     let mut warnings = Vec::new();
     if current.is_err() {
         warnings.push(format!("无法读取输入源。{PERMISSIONS}"));
     }
-    if !reported {
+    if include_capabilities && !reported {
         warnings.push("显示器未报告输入列表；显示的是常见编号，请按显示器实际端口确认。".into());
     }
     if display.serial.is_none() {
@@ -176,7 +180,10 @@ fn inspect(program: &Path, display: Detected) -> Display {
     }
 }
 
-pub fn status() -> Result<(Backend, Vec<Display>, Vec<String>), AppError> {
+pub fn status_with_options(
+    display_id: Option<&str>,
+    include_capabilities: bool,
+) -> Result<(Backend, Vec<Display>, Vec<String>), AppError> {
     let Some(program) = binary() else {
         return Ok((
             Backend {
@@ -188,10 +195,14 @@ pub fn status() -> Result<(Backend, Vec<Display>, Vec<String>), AppError> {
             Vec::new(),
         ));
     };
-    status_with(&program)
+    status_with(&program, display_id, include_capabilities)
 }
 
-fn status_with(program: &Path) -> Result<(Backend, Vec<Display>, Vec<String>), AppError> {
+fn status_with(
+    program: &Path,
+    display_id: Option<&str>,
+    include_capabilities: bool,
+) -> Result<(Backend, Vec<Display>, Vec<String>), AppError> {
     let mut warnings = Vec::new();
     let found = match list(program) {
         Ok(found) => found,
@@ -214,19 +225,23 @@ fn status_with(program: &Path) -> Result<(Backend, Vec<Display>, Vec<String>), A
     if found.len() > 16 {
         warnings.push("仅扫描前 16 台显示器。".into());
     }
+    let targets: Vec<_> = found
+        .into_iter()
+        .take(16)
+        .filter(|display| display_id.is_none_or(|target| display.id() == target))
+        .collect();
     // Independent I2C buses are inspected in parallel, keeping total wait bounded.
     let displays = std::thread::scope(|scope| {
-        let tasks: Vec<_> = found
+        let tasks: Vec<_> = targets
             .into_iter()
-            .take(16)
-            .map(|display| scope.spawn(move || inspect(program, display)))
+            .map(|display| scope.spawn(move || inspect(program, display, include_capabilities)))
             .collect();
         tasks
             .into_iter()
             .map(|task| task.join().expect("display inspection thread"))
             .collect::<Vec<_>>()
     });
-    if displays.is_empty() {
+    if displays.is_empty() && display_id.is_none() {
         warnings.push(format!("未发现支持 DDC/CI 的 I2C 显示器。{PERMISSIONS}"));
     }
     Ok((
@@ -342,7 +357,7 @@ esac
         )
         .unwrap();
         fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
-        let (backend, displays, warnings) = status_with(&program).unwrap();
+        let (backend, displays, warnings) = status_with(&program, None, true).unwrap();
         assert!(backend.available);
         assert!(warnings.is_empty());
         assert_eq!(displays.len(), 1);
@@ -355,6 +370,17 @@ esac
             [15, 17, 18]
         );
         let log = root.0.join("calls");
+        let calls_before_fast = fs::read_to_string(&log).unwrap();
+        let (_, fast_displays, fast_warnings) =
+            status_with(&program, Some(&display.id), false).unwrap();
+        assert!(fast_warnings.is_empty());
+        assert_eq!(fast_displays.len(), 1);
+        assert!(fast_displays[0].can_switch);
+        assert_eq!(fast_displays[0].current_input, Some(15));
+        let fast_calls = &fs::read_to_string(&log).unwrap()[calls_before_fast.len()..];
+        assert!(!fast_calls.contains("capabilities"));
+        assert!(fast_calls.contains("detect --brief"));
+        assert!(fast_calls.contains("--bus 7 getvcp 60 --terse"));
         assert!(!fs::read_to_string(&log).unwrap().contains("setvcp"));
         assert!(switch_with(&program, &display.id, 17).unwrap().accepted);
         let accepted_calls = fs::read_to_string(&log).unwrap();
@@ -390,7 +416,7 @@ esac
         );
         let calls_before_fallback = fs::read_to_string(&log).unwrap();
         fs::write(root.0.join("fallback"), b"").unwrap();
-        let (_, displays, _) = status_with(&program).unwrap();
+        let (_, displays, _) = status_with(&program, None, true).unwrap();
         let fallback = &displays[0];
         assert!(fallback.can_switch);
         assert_eq!(fallback.current_input, Some(0x1b));

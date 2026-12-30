@@ -7,8 +7,10 @@ pub mod pairing;
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+#[cfg(all(test, target_os = "linux"))]
+use std::time::Duration;
 #[cfg(test)]
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use std::{
     fs::{self, File, OpenOptions},
     io::{BufRead, BufReader, Read, Write},
@@ -16,7 +18,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     thread::{self, JoinHandle},
@@ -283,10 +285,17 @@ fn event(line: &str, peer: &Identity) -> Option<Event> {
         None
     }
 }
+fn notify_signal(signal: &(Mutex<u64>, Condvar)) {
+    let mut generation = signal.0.lock().unwrap();
+    *generation = generation.wrapping_add(1);
+    signal.1.notify_all();
+}
+
 fn monitor(
     reader: impl Read + Send + 'static,
     state: Arc<Mutex<Status>>,
     alive: Arc<AtomicBool>,
+    signal: Arc<(Mutex<u64>, Condvar)>,
     config: Config,
 ) -> JoinHandle<()> {
     thread::spawn(move || {
@@ -324,6 +333,9 @@ fn monitor(
                 }
                 event == Event::Enter && config.follow_display && s.connected
             };
+            if event == Event::Connected {
+                notify_signal(&signal);
+            }
             if follow && alive.load(Ordering::Acquire) {
                 let result = crate::platform::switch(&config.display_id, config.input);
                 state.lock().unwrap().display_message = Some(match result {
@@ -344,6 +356,9 @@ pub struct Session {
     threads: Vec<JoinHandle<()>>,
     alive: Arc<AtomicBool>,
     state: Arc<Mutex<Status>>,
+    name_signal: Arc<(Mutex<u64>, Condvar)>,
+    cached_identity: Option<Identity>,
+    cached_installed: bool,
 }
 impl Session {
     pub fn pair_host(&mut self, profile: serde_json::Value) -> Result<Status, AppError> {
@@ -381,6 +396,7 @@ impl Session {
             state.local_name = Some(name.to_owned());
             state.own_name = Some(resolved);
         }
+        notify_signal(&self.name_signal);
         self.status()
     }
 
@@ -416,9 +432,15 @@ impl Session {
                 state.last_error = Some("配对码已过期，请重新生成。".into());
             }
         }
+        if !self.cached_installed {
+            self.cached_installed = backend().is_some();
+        }
+        if self.cached_identity.is_none() {
+            self.cached_identity = load_secret(&root()?)?.map(|s| s.identity());
+        }
         state.name_sync = true;
-        state.installed = backend().is_some();
-        state.identity = load_secret(&root()?)?.map(|s| s.identity());
+        state.installed = self.cached_installed;
+        state.identity = self.cached_identity.clone();
         Ok(state)
     }
     pub fn start(&mut self, config: Config) -> Result<Status, AppError> {
@@ -437,6 +459,8 @@ impl Session {
         let own = load_secret(&root)?.ok_or_else(|| failure("请先生成本机键鼠配对信息。"))?;
         config.validate(&own.identity())?;
         let executable = backend().ok_or_else(|| failure("请先安装 Deskflow 1.26 或更新版本。"))?;
+        self.cached_installed = true;
+        self.cached_identity = Some(own.identity());
         let lock = private_file(&root.join("session.lock"))?;
         lock.try_lock_exclusive()
             .map_err(|_| failure("另一个窗口已在运行键鼠共享。"))?;
@@ -477,6 +501,7 @@ impl Session {
                 stdout,
                 self.state.clone(),
                 self.alive.clone(),
+                self.name_signal.clone(),
                 config.clone(),
             ));
         }
@@ -485,6 +510,7 @@ impl Session {
                 stderr,
                 self.state.clone(),
                 self.alive.clone(),
+                self.name_signal.clone(),
                 config.clone(),
             ));
         }
@@ -505,6 +531,7 @@ impl Session {
                 config,
                 self.alive.clone(),
                 self.state.clone(),
+                self.name_signal.clone(),
             ));
         }
         self.status()
@@ -512,6 +539,7 @@ impl Session {
     pub fn stop(&mut self) {
         self.pairing = None;
         self.alive.store(false, Ordering::Release);
+        notify_signal(&self.name_signal);
         if let Some(mut child) = self.child.take() {
             let _ = child.kill();
             let _ = child.wait();
@@ -637,6 +665,15 @@ mod tests {
             event("[time] ERROR: unknown fingerprint", &peer()),
             Some(Event::Error)
         );
+    }
+    #[test]
+    fn session_caches_loaded_identity_and_installed_flag() {
+        let mut session = Session::default();
+        session.cached_identity = Some(peer());
+        session.cached_installed = true;
+        let status = session.status().unwrap();
+        assert!(status.installed);
+        assert_eq!(status.identity, Some(peer()));
     }
 }
 

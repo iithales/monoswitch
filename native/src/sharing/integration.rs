@@ -220,6 +220,7 @@ fn real_tls_pairing_keyboard_mouse_hotkeys_and_disconnect() {
         Tail(File::open(&log_a).unwrap(), alive.clone()),
         state.clone(),
         alive.clone(),
+        Arc::new((Mutex::new(0), Condvar::new())),
         config_a.clone(),
     );
     let listener = control::listen(

@@ -95,12 +95,73 @@ chrome.storage.onChanged?.addListener((changes, area) => {
 let busy = false
 let repairing = false
 
-function repairNative(action: 'repair' | 'sharingInstall' = 'repair'): Promise<NativeResponse<HostStatus>> {
+type CachedDisplayCapabilities = {
+  serial?: string
+  inputs: HostStatus['displays'][number]['inputs']
+  inputDetection: HostStatus['displays'][number]['inputDetection']
+}
+const capabilityCache = new Map<string, CachedDisplayCapabilities>()
+
+function cacheCapabilities(status: HostStatus): void {
+  for (const display of status.displays) {
+    capabilityCache.set(display.id, {
+      serial: display.serial,
+      inputs: display.inputs,
+      inputDetection: display.inputDetection,
+    })
+  }
+}
+
+async function statusForSwitch(displayId: string): Promise<NativeResponse<HostStatus>> {
+  const cached = displayId ? capabilityCache.get(displayId) : undefined
+  if (!cached) {
+    const full = await native<HostStatus>({ action: 'status' })
+    if (full.ok) cacheCapabilities(full.data)
+    return full
+  }
+  const fast = await native<HostStatus>({
+    action: 'status',
+    displayId,
+    includeCapabilities: false,
+  })
+  if (!fast.ok) {
+    if (fast.error.code === 'INVALID_REQUEST') {
+      const full = await native<HostStatus>({ action: 'status' })
+      if (full.ok) cacheCapabilities(full.data)
+      return full
+    }
+    return fast
+  }
+  const matched = fast.data.displays.find((display) => display.id === displayId)
+  if (!matched || matched.serial !== cached.serial) {
+    capabilityCache.delete(displayId)
+    const full = await native<HostStatus>({ action: 'status' })
+    if (full.ok) cacheCapabilities(full.data)
+    return full
+  }
+  return {
+    ok: true,
+    data: {
+      ...fast.data,
+      displays: fast.data.displays.map((display) =>
+        display.id === displayId
+          ? {
+              ...display,
+              inputs: cached.inputs,
+              inputDetection: cached.inputDetection,
+            }
+          : display,
+      ),
+    },
+  }
+}
+
+function repairNative<T = HostStatus>(action: 'repair' | 'sharingInstall' = 'repair'): Promise<NativeResponse<T>> {
   return new Promise(resolve => {
     // Keep the worker alive while the user authorizes and packages install.
     const port = chrome.runtime.connectNative(HOST_NAME)
     let finished = false
-    const finish = (response: NativeResponse<HostStatus>) => {
+    const finish = (response: NativeResponse<T>) => {
       if (finished) return
       finished = true
       resolve(response)
@@ -119,25 +180,33 @@ function repairNative(action: 'repair' | 'sharingInstall' = 'repair'): Promise<N
   })
 }
 
-async function repairSystem(): Promise<NativeResponse<HostStatus>> {
+async function repairSystem<T = HostStatus>(action: 'repair' | 'sharingInstall' = 'repair'): Promise<NativeResponse<T>> {
   if (busy) return failure('BUSY', '已有操作正在进行，请稍后再试。')
   busy = true
   repairing = true
-  let result: NativeResponse<HostStatus>
   try {
-    await chrome.storage.local.set({ [REPAIR_KEY]: { running: true, failed: false, message: '等待系统授权或安装完成，关闭此页面也会继续。' } })
-    result = await repairNative()
-  } catch {
-    result = failure('SETUP_FAILED', '无法启动自动配置，请重新加载扩展后重试。')
+    let result: NativeResponse<T>
+    try {
+      await chrome.storage.local.set({ [REPAIR_KEY]: { running: true, failed: false, message: '等待系统授权或安装完成，关闭此页面也会继续。' } })
+      result = await repairNative<T>(action)
+    } catch {
+      result = failure('SETUP_FAILED', '无法启动自动配置，请重新加载扩展后重试。')
+    }
+    if (action === 'repair' && result.ok) cacheCapabilities(result.data as HostStatus)
+    await chrome.storage.local.set({ [REPAIR_KEY]: {
+      running: false,
+      failed: !result.ok,
+      message: result.ok
+        ? action === 'sharingInstall'
+          ? '键鼠组件安装完成，已重新检测状态。'
+          : '系统配置完成，已重新检测显示器。'
+        : result.error.message,
+    } }).catch(() => {})
+    return result
+  } finally {
+    busy = false
+    repairing = false
   }
-  await chrome.storage.local.set({ [REPAIR_KEY]: {
-    running: false,
-    failed: !result.ok,
-    message: result.ok ? '系统配置完成，已重新检测显示器。' : result.error.message,
-  } }).catch(() => {})
-  busy = false
-  repairing = false
-  return result
 }
 
 function failure(code: string, message: string): NativeResponse<never> {
@@ -183,7 +252,7 @@ async function switchPeer(
   try {
     const stored = (await chrome.storage.local.get(SETTINGS_KEY))[SETTINGS_KEY]
     const settings = readSettings(stored)
-    const response = await native<HostStatus>({ action: 'status' })
+    const response = await statusForSwitch(settings.displayId)
     if (!response.ok) {
       await operation('failed', response.error.message)
       return response
@@ -270,14 +339,17 @@ chrome.runtime.onMessage.addListener(
     } else if (data.request.action === 'sharingIdentity' && data.confirmed === true) {
       void native(data.request).then(sendResponse)
     } else if (data.request.action === 'sharingInstall' && data.confirmed === true) {
-      void repairNative('sharingInstall').then(sendResponse).catch(() => sendResponse(failure('SETUP_FAILED', '无法启动自动配置，请重新加载扩展后重试。')))
+      void repairSystem<SharingStatus>('sharingInstall').then(sendResponse)
     } else if ((data.request.action === 'sharingStart' || data.request.action === 'sharingStop') && data.confirmed === true) {
       if (data.request.action === 'sharingStop') { sharingError = ''; cancelPairing(); void chrome.storage.local.remove(RESUME_KEY) }
       void sharing.request(data.request).then(sendResponse)
     } else if (data.request.action === 'status') {
-      void native<HostStatus>({ action: 'status' }).then(sendResponse)
+      void native<HostStatus>({ action: 'status' }).then((result) => {
+        if (result.ok) cacheCapabilities(result.data)
+        sendResponse(result)
+      })
     } else if (data.request.action === 'repair' && data.confirmed === true) {
-      void repairSystem().then(sendResponse)
+      void repairSystem('repair').then(sendResponse)
     } else if (
       data.request.action === 'switch' &&
       typeof data.request.displayId === 'string' &&

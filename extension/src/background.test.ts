@@ -16,6 +16,7 @@ let onSettingsChanged: (changes: Record<string, chrome.storage.StorageChange>, a
 let nativeCalls: NativeRequest[]
 let saved: Record<string, unknown>
 let delaySwitch: ((response: unknown) => void) | null
+let statusHandler: ((request: Extract<NativeRequest, { action: 'status' }>) => unknown) | null
 let repairReply: (response: unknown) => void
 let repairDisconnect: () => void
 
@@ -25,6 +26,7 @@ beforeEach(async () => {
   nativeCalls = []
   saved = {}
   delaySwitch = null
+  statusHandler = null
   vi.stubGlobal('chrome', {
     runtime: {
       id: 'test-extension',
@@ -42,9 +44,22 @@ beforeEach(async () => {
           callback: (response: unknown) => void,
         ) => {
           nativeCalls.push(request)
-          if (request.action === 'status')
-            callback({ ok: true, data: state.status })
-          else if (delaySwitch) delaySwitch = callback
+          if (request.action === 'status') {
+            if (statusHandler) {
+              callback(statusHandler(request))
+            } else if (request.includeCapabilities === false) {
+              const filtered = state.status.displays
+                .filter((display) => !request.displayId || display.id === request.displayId)
+                .map((display) => ({
+                  ...display,
+                  inputs: [{ value: 15, label: 'DisplayPort 1' }],
+                  inputDetection: 'standard' as const,
+                }))
+              callback({ ok: true, data: { ...state.status, displays: filtered } })
+            } else {
+              callback({ ok: true, data: state.status })
+            }
+          } else if (delaySwitch) delaySwitch = callback
           else
             callback({
               ok: true,
@@ -129,6 +144,26 @@ describe('explicit system configuration', () => {
     repairDisconnect()
     expect(await retry).toMatchObject({ ok: false, error: { code: 'SETUP_DISCONNECTED' } })
   })
+  it('guards sharingInstall with the same mutual-exclusion lock and repair progress state', async () => {
+    const pending = send({ action: 'sharingInstall' }, true)
+    await vi.waitFor(() => expect(nativeCalls).toEqual([{ action: 'sharingInstall' }]))
+    expect(saved[REPAIR_KEY]).toMatchObject({ running: true })
+    expect(await send({ action: 'sharingInstall' }, true)).toMatchObject({ ok: false, error: { code: 'BUSY' } })
+    expect(await send({ action: 'repair' }, true)).toMatchObject({ ok: false, error: { code: 'BUSY' } })
+    expect(await send({ action: 'switch', displayId: 'monitor-1', input: 17 }, true)).toMatchObject({ ok: false, error: { code: 'BUSY' } })
+    let progress: unknown
+    onMessage({ type: 'system-setup-state' }, { id: 'test-extension' }, result => { progress = result })
+    expect(progress).toEqual({ running: true })
+    repairReply({ ok: true, data: { installed: true } })
+    expect(await pending).toMatchObject({ ok: true })
+    expect(saved[REPAIR_KEY]).toMatchObject({ running: false, failed: false })
+    // Lock is released cleanly after disconnect as well
+    const failing = send({ action: 'sharingInstall' }, true)
+    await vi.waitFor(() => expect(nativeCalls).toHaveLength(2))
+    repairDisconnect()
+    expect(await failing).toMatchObject({ ok: false, error: { code: 'SETUP_DISCONNECTED' } })
+    expect(await send({ action: 'switch', displayId: 'monitor-1', input: 17 }, true)).toMatchObject({ ok: true })
+  })
 })
 
 describe('background switch orchestration', () => {
@@ -144,6 +179,64 @@ describe('background switch orchestration', () => {
       { action: 'switch', displayId: 'monitor-1', input: 17 },
     ])
     expect(saved[OPERATION_KEY]).toMatchObject({ state: 'accepted' })
+  })
+  it('skips capabilities probe on switch after status has cached display capabilities', async () => {
+    await send({ action: 'status' })
+    nativeCalls = []
+    const result = await send({
+      action: 'switch',
+      displayId: 'monitor-1',
+      input: 17,
+    })
+    expect(result).toMatchObject({ ok: true, data: { accepted: true } })
+    expect(nativeCalls).toEqual([
+      { action: 'status', displayId: 'monitor-1', includeCapabilities: false },
+      { action: 'switch', displayId: 'monitor-1', input: 17 },
+    ])
+  })
+  it('falls back to full status when an older native host rejects optional status fields', async () => {
+    await send({ action: 'status' })
+    nativeCalls = []
+    statusHandler = (request) =>
+      request.includeCapabilities === false
+        ? { ok: false, error: { code: 'INVALID_REQUEST', message: 'unsupported' } }
+        : { ok: true, data: state.status }
+    const result = await send({
+      action: 'switch',
+      displayId: 'monitor-1',
+      input: 17,
+    })
+    expect(result).toMatchObject({ ok: true, data: { accepted: true } })
+    expect(nativeCalls).toEqual([
+      { action: 'status', displayId: 'monitor-1', includeCapabilities: false },
+      { action: 'status' },
+      { action: 'switch', displayId: 'monitor-1', input: 17 },
+    ])
+  })
+  it('re-probes full status if display serial changes between cached status and switch', async () => {
+    await send({ action: 'status' })
+    nativeCalls = []
+    statusHandler = (request) =>
+      request.includeCapabilities === false
+        ? {
+            ok: true,
+            data: {
+              ...state.status,
+              displays: [{ ...state.status.displays[0]!, serial: 'CHANGED-SERIAL', inputDetection: 'standard' }],
+            },
+          }
+        : { ok: true, data: state.status }
+    const result = await send({
+      action: 'switch',
+      displayId: 'monitor-1',
+      input: 17,
+    })
+    expect(result).toMatchObject({ ok: true, data: { accepted: true } })
+    expect(nativeCalls).toEqual([
+      { action: 'status', displayId: 'monitor-1', includeCapabilities: false },
+      { action: 'status' },
+      { action: 'switch', displayId: 'monitor-1', input: 17 },
+    ])
   })
   it('rejects stale popup requests instead of switching an unexpected input', async () => {
     const result = await send({

@@ -58,7 +58,20 @@ fn handle_session(bytes: &[u8], sharing: &mut sharing::Session) -> Value {
                 sharing.stop();
                 Ok(json!(sharing.status()?))
             }
-            Request::Status {} => Ok(json!(platform::status()?)),
+            Request::Status {
+                display_id,
+                include_capabilities,
+            } => {
+                if let Some(id) = display_id.as_deref()
+                    && (id.is_empty() || id.len() > 1024 || id.chars().any(char::is_control))
+                {
+                    return Err(AppError::new("INVALID_REQUEST", "显示器标识无效。"));
+                }
+                Ok(json!(platform::status_with_options(
+                    display_id.as_deref(),
+                    include_capabilities.unwrap_or(true),
+                )?))
+            }
             Request::Repair {} => {
                 #[cfg(target_os = "linux")]
                 {
@@ -135,6 +148,8 @@ mod tests {
             br#"{"action":"switch","displayId":"anything","input":0}"#,
             br#"{"action":"switch","displayId":"anything","input":256}"#,
             br#"{"action":"status","unexpected":1}"#,
+            br#"{"action":"status","displayId":""}"#,
+            br#"{"action":"status","displayId":"bad\nid"}"#,
             br#"{"action":"repair","command":"id"}"#,
         ] {
             assert_eq!(handle(request)["error"]["code"], "INVALID_REQUEST");

@@ -54,7 +54,8 @@ test('real toolbar popup keeps its width and remains open after closing the sour
           if (msg.id !== id) return
           clearTimeout(timer)
           cdp.off('Target.receivedMessageFromTarget', onmessage)
-          msg.error ? reject(new Error(msg.error.message)) : resolve(msg.result)
+          if (msg.error) reject(new Error(msg.error.message))
+          else resolve(msg.result)
         }
         cdp.on('Target.receivedMessageFromTarget', onmessage)
       })

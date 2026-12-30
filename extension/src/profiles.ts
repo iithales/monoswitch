@@ -86,7 +86,7 @@ export function decodeProfile(text: string): ComputerProfile {
       error.name !== 'TypeError'
     )
       throw error
-    throw new Error('配置内容损坏，请重新复制。')
+    throw new Error('配置内容损坏，请重新复制。', { cause: error })
   }
 }
 

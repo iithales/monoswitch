@@ -19,7 +19,15 @@ use windows as backend;
 pub use backend::switch;
 
 pub fn status() -> Result<HostStatus, crate::model::AppError> {
-    let (backend, displays, warnings) = backend::status()?;
+    status_with_options(None, true)
+}
+
+pub fn status_with_options(
+    display_id: Option<&str>,
+    include_capabilities: bool,
+) -> Result<HostStatus, crate::model::AppError> {
+    let (backend, displays, warnings) =
+        backend::status_with_options(display_id, include_capabilities)?;
     #[cfg(target_os = "linux")]
     let system_setup = {
         let check = crate::linux_setup::check();

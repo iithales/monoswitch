@@ -310,12 +310,19 @@ fn monitor_identity(info: &LogicalInfo, physical_name: &str, single: bool) -> St
     )
 }
 
-pub fn status() -> Result<(Backend, Vec<Display>, Vec<String>), AppError> {
+pub fn status_with_options(
+    display_id: Option<&str>,
+    include_capabilities: bool,
+) -> Result<(Backend, Vec<Display>, Vec<String>), AppError> {
     let (monitors, mut warnings) = enumerate()?;
-    if monitors.is_empty() {
+    if monitors.is_empty() && display_id.is_none() {
         warnings.push("当前 Windows 会话未发现已启用的显示器。".into());
     }
-    let displays = monitors.iter().map(inspect).collect();
+    let displays = monitors
+        .iter()
+        .filter(|monitor| display_id.is_none_or(|target| monitor.id == target))
+        .map(|monitor| inspect(monitor, include_capabilities))
+        .collect();
     Ok((
         Backend {
             name: "Windows DDC/CI (Dxva2)".into(),
@@ -327,7 +334,7 @@ pub fn status() -> Result<(Backend, Vec<Display>, Vec<String>), AppError> {
     ))
 }
 
-fn inspect(monitor: &Monitor) -> Display {
+fn inspect(monitor: &Monitor, include_capabilities: bool) -> Display {
     let mut display = Display {
         id: monitor.id.clone(),
         name: monitor.name.clone(),
@@ -362,6 +369,10 @@ fn inspect(monitor: &Monitor) -> Display {
             );
             return display;
         }
+    }
+    if !include_capabilities {
+        display.inputs = standard_inputs(display.current_input);
+        return display;
     }
     let (inputs, reported, warning) =
         choose_inputs(read_capabilities(physical), display.current_input);

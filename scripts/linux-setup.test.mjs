@@ -17,12 +17,12 @@ async function fixture(run) {
     for (const name of ['mkdir', 'flock']) await symlink(`/usr/bin/${name}`, join(bin, name))
     const helper = `#!/bin/sh
 name=\${0##*/}
-printf '%s\\n' "\$name \$*" >> "\$TEST_LOG"
-case "\$name" in
+printf '%s\\n' "$name $*" >> "$TEST_LOG"
+case "$name" in
   pacman|apt-get|dnf|zypper)
-    printf '#!/bin/sh\\nexit 0\\n' > "\$TEST_BIN/ddcutil"
-    /usr/bin/chmod u+x "\$TEST_BIN/ddcutil" ;;
-  modprobe) [ "\$FAIL_MODULE" != 1 ] || exit 9 ;;
+    printf '#!/bin/sh\\nexit 0\\n' > "$TEST_BIN/ddcutil"
+    /usr/bin/chmod u+x "$TEST_BIN/ddcutil" ;;
+  modprobe) [ "$FAIL_MODULE" != 1 ] || exit 9 ;;
 esac
 `
     for (const name of ['pacman', 'apt-get', 'dnf', 'zypper', 'modprobe', 'udevadm']) {
