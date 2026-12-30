@@ -18,7 +18,7 @@ flowchart LR
 
 MonoSwitch 使用嵌入式安装器：开发构建先编译 host，再通过 build.rs 嵌入 setup 安装器；产物校验操作系统/架构后写入扩展内置目录，附版本、扩展 ID、大小和 SHA-256。引导页根据 Chrome 平台信息选择匹配项，用户点击「下载组件」后通过 Downloads API 跟踪真实下载状态。页面重新打开时，从 Chrome 下载历史中恢复本扩展发起的当前安装包下载，不另存一份下载状态。下载 URL 携带安装包内容摘要，避免同名文件重新构建后误用旧下载；该参数用于区分下载记录，不代表浏览器执行了文件完整性校验。下载中断或文件已删除时可重试。
 
-仅下载完成后显示「打开安装器」（Windows）或「解压安装包」（macOS），由用户点击调用 `chrome.downloads.open()`，并提供「在文件夹中显示」作为备用入口。扩展要求 Chrome / Chromium 123+。Linux 直接下载 ELF 程序为 `Install MonoSwitch.run`，不使用压缩包。Chrome 下载后无执行权限，界面提供文件属性授权指引和精确引用下载路径的 chmod + 启动命令。
+仅下载完成后显示「打开安装器」（Windows）或「解压安装包」（macOS），由用户点击调用 `chrome.downloads.open()`，并提供「在文件夹中显示」作为备用入口。扩展要求 Chrome / Chromium 127+。Linux 直接下载 ELF 程序为 `Install MonoSwitch.run`，不使用压缩包。Chrome 下载后无执行权限，界面提供文件属性授权指引和精确引用下载路径的 chmod + 启动命令。
 
 Linux 安装器先运行只读检查，仅在缺少依赖、模块、开机加载或视频设备访问权限时请求系统授权。固定配置脚本通过 pkexec（图形环境）或 sudo（终端）执行：按发行版安装 ddcutil，加载 i2c-dev，写入 `/etc/modules-load.d/monoswitch-i2c.conf`，保留发行版 udev 规则并按需补充仅针对视频总线的 uaccess 规则，刷新设备权限。不会开放所有 I²C 设备的全局读写权限。包管理器参数固定，不会进行全系统升级。
 
