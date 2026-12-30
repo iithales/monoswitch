@@ -7,8 +7,10 @@ pub mod pairing;
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+#[cfg(all(test, target_os = "linux"))]
+use std::time::Duration;
 #[cfg(test)]
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use std::{
     fs::{self, File, OpenOptions},
     io::{BufRead, BufReader, Read, Write},

@@ -22,12 +22,19 @@ impl Drop for ConnectionGuard {
 }
 
 pub(super) fn try_acquire_connection(active: &Arc<AtomicUsize>) -> Option<ConnectionGuard> {
-    active
-        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
-            (count < MAX_CONCURRENT_CONNECTIONS).then_some(count + 1)
-        })
-        .ok()
-        .map(|_| ConnectionGuard(active.clone()))
+    let mut current = active.load(Ordering::Acquire);
+    while current < MAX_CONCURRENT_CONNECTIONS {
+        match active.compare_exchange_weak(
+            current,
+            current + 1,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_) => return Some(ConnectionGuard(active.clone())),
+            Err(observed) => current = observed,
+        }
+    }
+    None
 }
 
 #[derive(Debug)]
